@@ -1,8 +1,8 @@
 //some ideal ram to be used as primary memory for the cache
 module wb_bram #(
     parameter string INIT_FILE = "",
-    parameter int START_ADDRESS = 32'h0,
-    parameter int SIZE = 4096
+    parameter int unsigned START_ADDRESS = 32'h0,
+    parameter int unsigned SIZE = 4096
 ) (
     input wire clk,
     (*direct_reset="true"*) input wire rst,
@@ -58,8 +58,9 @@ module wb_bram #(
       dat_o_reg <= '0;
     end else begin
       //pipeline both inputs and outputs for better BRAM timing
-      ack_o_reg <= cyc_i_reg & stb_i_reg & (adr_i_valid >= START_ADDRESS) & (adr_i_valid < START_ADDRESS + SIZE); //acknowledge when we register a stb
-      adr_i_valid <= wb_cpu.addr >> (wb_cpu.ADDR_WIDTH - VALID_ADDR_WIDTH);
+      //acknowledge when we register a stb
+      ack_o_reg <= cyc_i_reg & stb_i_reg & (adr_i_valid >= START_ADDRESS) & (adr_i_valid < START_ADDRESS + SIZE);
+      adr_i_valid <= VALID_ADDR_WIDTH'(wb_cpu.addr >> (wb_cpu.ADDR_WIDTH - VALID_ADDR_WIDTH));
       cyc_i_reg <= wb_cpu.cyc;
       stb_i_reg <= wb_cpu.stb;
       we_i_reg <= wb_cpu.we;

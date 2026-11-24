@@ -13,16 +13,21 @@
 //     `we`, so partial writes are checked as well as full line fills.
 //   * For every read the expected line is taken from the model at the rising
 //     edge that samples the address and pushed through an expectation pipeline
-//     advanced by `en`, like the DUT's read register.
+//     advanced by `en`, like the DUT's read register. Writes are applied to the
+//     model after that edge, so a read and a write of the same line in the same
+//     cycle expects the old data (read-first BRAM behaviour).
+//   * The write and read ports are driven independently: helpers that use one
+//     port drive random addresses / data on the other one to show they are
+//     ignored, and dedicated tests use both ports in the same cycle.
 //   * On a mismatch the checker reports which words (banks) are wrong and
 //     whether the returned line belongs to another set/way, which makes
 //     addressing / aliasing problems easy to spot.
 //
 // Interface assumptions
-//   * A cache line is addressed by (addr_index_in = set, way_offset_in = way)
-//     for both writes and reads, and every (set, way) pair is its own line
-//     (CACHE_WAYS lines per set, as described in wb_cache.sv: "Each Bank holds
-//     all the ways of every line").
+//   * Write port: (wr_index_in = set, wr_way_in = way), we, line_data_in.
+//     Read port:  (rd_index_in = set, rd_way_in = way), line_data_out.
+//     Every (set, way) pair is its own line (CACHE_WAYS lines per set, as
+//     described in wb_cache.sv: "Each Bank holds all the ways of every line").
 //   * we[b] enables byte b of the line; `en` enables the whole array (reads
 //     and writes).
 //   * Read latency is one cycle (registered BRAM output).
@@ -65,9 +70,11 @@ module tb_data_array;
   logic clk = 1'b0;
   logic en = 1'b0;
   be_t we = '0;
-  index_t addr_index_in = '0;
-  way_t way_offset_in = '0;
+  index_t wr_index_in = '0;
+  way_t wr_way_in = '0;
   line_t line_data_in = '0;
+  index_t rd_index_in = '0;
+  way_t rd_way_in = '0;
   line_t line_data_out;
 
   always #5 clk = ~clk;
@@ -79,11 +86,13 @@ module tb_data_array;
       .CACHE_WAYS (CACHE_WAYS)
   ) dut (
       .clk          (clk),
-      .we           (we),
       .en           (en),
-      .addr_index_in(addr_index_in),
-      .way_offset_in(way_offset_in),
+      .we           (we),
+      .wr_index_in  (wr_index_in),
+      .wr_way_in    (wr_way_in),
       .line_data_in (line_data_in),
+      .rd_index_in  (rd_index_in),
+      .rd_way_in    (rd_way_in),
       .line_data_out(line_data_out)
   );
 
@@ -120,9 +129,9 @@ module tb_data_array;
     if (en) begin
       exp_t e;
       e.valid = chk;
-      e.set   = addr_index_in;
-      e.way   = way_offset_in;
-      e.data  = model[addr_index_in][way_offset_in];
+      e.set   = rd_index_in;
+      e.way   = rd_way_in;
+      e.data  = model[rd_index_in][rd_way_in];
       pipe[0] <= e;
       for (int i = 1; i < READ_LAT; i++) pipe[i] <= pipe[i-1];
     end
@@ -167,16 +176,19 @@ module tb_data_array;
   // ---------------------------------------------------------------------------
   // Stimulus helpers - one clock cycle per call, returning on the falling edge
   // ---------------------------------------------------------------------------
-  task automatic cycle(input index_t set, input way_t way, input be_t be, input line_t data,
-                       input bit check_rd);
-    addr_index_in = set;
-    way_offset_in = way;
-    we            = be;
-    line_data_in  = data;
-    chk           = check_rd;
+  // both ports in one cycle: write (wset, wway, be, data) and read (rset, rway)
+  task automatic cycle(input index_t wset, input way_t wway, input be_t be, input line_t data,
+                       input bit check_rd, input index_t rset, input way_t rway);
+    wr_index_in  = wset;
+    wr_way_in    = wway;
+    we           = be;
+    line_data_in = data;
+    rd_index_in  = rset;
+    rd_way_in    = rway;
+    chk          = check_rd;
     @(negedge clk);
     if (en && be != '0) begin
-      model[set][way] = merge(model[set][way], data, be);
+      model[wset][wway] = merge(model[wset][wway], data, be);
       n_writes++;
       if (be != '1) n_partial++;
     end
@@ -184,18 +196,26 @@ module tb_data_array;
     chk = 1'b0;
   endtask
 
+  // write only; the read port gets a random address that is not checked
   task automatic write_line(input index_t set, input way_t way, input line_t data,
                             input be_t be = '1);
-    cycle(set, way, be, data, 1'b0);
+    cycle(set, way, be, data, 1'b0, $urandom, $urandom);
   endtask
 
-  // line_data_in carries random garbage, it must be ignored while we == 0
+  // read only; the write port gets a random address and data with we == 0,
+  // which must be ignored
   task automatic read_line(input index_t set, input way_t way);
-    cycle(set, way, '0, rand_line(), 1'b1);
+    cycle($urandom, $urandom, '0, rand_line(), 1'b1, set, way);
+  endtask
+
+  // write one line and read another (or the same one) in the same cycle
+  task automatic write_and_read(input index_t wset, input way_t wway, input line_t data,
+                                input be_t be, input index_t rset, input way_t rway);
+    cycle(wset, wway, be, data, 1'b1, rset, rway);
   endtask
 
   task automatic idle(input int n = 1);
-    repeat (n) cycle('0, '0, '0, '0, 1'b0);
+    repeat (n) cycle('0, '0, '0, '0, 1'b0, '0, '0);
   endtask
 
   task automatic drain();
@@ -283,17 +303,37 @@ module tb_data_array;
     drain();
     read_all();
 
-    // T7: random traffic - full fills, partial writes, reads and en stalls
-    $display("[T7] %0d random cycles", RANDOM_CYCLES);
+    // T7: both ports in the same cycle
+    //   a) write one line while reading a different one: the read returns its
+    //      own line and the write lands in the right place
+    //   b) write and read the same line in the same cycle: the read returns the
+    //      old contents, the next read the new ones
+    $display("[T7] simultaneous write and read (different lines / same line)");
+    for (int i = 0; i < 32; i++) begin
+      automatic index_t ws = $urandom;
+      automatic way_t   ww = $urandom;
+      automatic index_t rs = $urandom;
+      automatic way_t   rw = $urandom;
+      if (rs == ws && rw == ww) rw = rw + 1'b1;
+      write_and_read(ws, ww, rand_line(), '1, rs, rw);
+      read_line(ws, ww);
+    end
+    for (int w = 0; w < CACHE_WAYS; w++) begin
+      write_and_read(10, w, rand_line(), '1, 10, w);  // old data
+      read_line(10, w);  // new data
+    end
+    drain();
+    read_all();
+
+    // T8: random traffic on both ports - full fills, partial writes, reads,
+    // both in the same cycle, and en stalls
+    $display("[T8] %0d random cycles", RANDOM_CYCLES);
     for (int i = 0; i < RANDOM_CYCLES; i++) begin
-      automatic index_t s = $urandom;
-      automatic way_t   w = $urandom;
-      automatic int     op = $urandom_range(99);
+      automatic int     wop = $urandom_range(99);
+      automatic be_t    be = (wop < 15) ? '1 : (wop < 40) ? be_t'($urandom) : '0;
+      automatic bit     rd = ($urandom_range(99) < 70);
       en = ($urandom_range(99) >= 5);
-      if (op < 15) write_line(s, w, rand_line());  // line fill
-      else if (op < 35) write_line(s, w, rand_line(), be_t'($urandom));  // store hit
-      else if (op < 90) read_line(s, w);
-      else idle();
+      cycle($urandom, $urandom, be, rand_line(), rd, $urandom, $urandom);
     end
     en = 1'b1;
     drain();

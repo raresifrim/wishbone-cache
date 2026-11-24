@@ -1,4 +1,6 @@
-// 3-D Ram Inference Example (Simple Dual port) with byte write enable
+// 3-D RAM (simple dual port) with byte write enable.
+// One 2-D memory per RAM: Vivado infers a byte-write block RAM from a 2-D array,
+// but not from a single 3-D array with byte enables.
 module ram_sdp_3d #(
     parameter int NUM_RAMS = 2,
     parameter int ADDRESS_WIDTH = 10,
@@ -19,36 +21,23 @@ module ram_sdp_3d #(
     output reg [DATA_WIDTH-1:0] doutb[NUM_RAMS]
 );
 
-  (* ram_style = "block" *)
-  reg [DATA_WIDTH-1:0] mem[NUM_RAMS][2**ADDRESS_WIDTH];
-  wire [NUM_RAMS-1:0] ena_w, enb_w;
-  wire [ADDRESS_WIDTH-1:0] addra_w[NUM_RAMS], addrb_w[NUM_RAMS];
-
-  // PORT_A
-  genvar i;
   generate
-    for (i = 0; i < NUM_RAMS; i = i + 1) begin : port_a_ops
-      assign ena_w[i]   = ena;
-      assign addra_w[i] = addra;
+    for (genvar i = 0; i < NUM_RAMS; i = i + 1) begin : g_ram
+      (* ram_style = "block" *)
+      reg [DATA_WIDTH-1:0] mem[2**ADDRESS_WIDTH];
+
+      // PORT_A
       always @(posedge clk) begin
-        if (ena_w[i]) begin
+        if (ena) begin
           for (int j = 0; j < DATA_WIDTH / BYTE_WIDTH; j++) begin
-            if (wea[i][j]) begin
-              mem[i][addra_w[i]][j*BYTE_WIDTH+:BYTE_WIDTH] <= dina[i][j*BYTE_WIDTH+:BYTE_WIDTH];
-            end
+            if (wea[i][j]) mem[addra][j*BYTE_WIDTH+:BYTE_WIDTH] <= dina[i][j*BYTE_WIDTH+:BYTE_WIDTH];
           end
         end
       end
-    end
-  endgenerate
 
-  //PORT_B
-  generate
-    for (i = 0; i < NUM_RAMS; i = i + 1) begin : port_b_ops
-      assign enb_w[i]   = enb;
-      assign addrb_w[i] = addrb;
+      // PORT_B (read-first: a read of the address being written returns the old data)
       always @(posedge clk) begin
-        if (enb_w[i]) doutb[i] <= mem[i][addrb_w[i]];
+        if (enb) doutb[i] <= mem[addrb];
       end
     end
   endgenerate
