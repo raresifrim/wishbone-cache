@@ -50,21 +50,24 @@
 //     the TLB (late translation, exceptions, uncacheable) are skipped.
 //   * Load: hit when the line is in the cache, cache_line_data is the line.
 //   * Store: hit when the line is in the cache, the selected bytes are written
-//     (visible to the next request) and the line becomes dirty, with both
-//     write styles (with write-through the controller also passes the store to
-//     the lower memory). A miss changes nothing in the cache (write-back: the
-//     MSHR allocates the line, write-through: the store only goes to the
-//     lower memory). The response of every store (hit, miss, uncacheable)
-//     carries the store data word in the lowest word of cache_line_data.
+//     (visible to the next request) with both write styles. With write-back
+//     the line becomes dirty. With write-through it stays clean, because the
+//     controller also passes the store to the lower memory: no line is ever
+//     dirty and cache_dirty is never raised. A miss changes nothing in the
+//     cache (write-back: the MSHR allocates the line, write-through: the store
+//     only goes to the lower memory). The response of every store (hit, miss,
+//     uncacheable) carries the store data word in the lowest word of
+//     cache_line_data.
 //   * Refill: writes the line of the MSHR entry given on data_word_in. The
-//     line is dirty when `we` is set (a store was merged into it by the MSHR).
+//     line is dirty when `we` is set (it comes back dirty, write-back only).
 //     The response reports the line it replaced: cache_dirty with
 //     cache_address / cache_line_data of the victim when it has to be written
 //     back. When the set is full a valid line must be replaced and
 //     cache_address names it. hit is 0 for a refill.
 //   * CLEAN / FLUSH / INVAL: hit when the line is present; CLEAN and FLUSH
 //     report a dirty line with cache_dirty + its data; FLUSH and INVAL remove
-//     the line, CLEAN leaves it clean.
+//     the line, CLEAN leaves it clean. With write-through there is never
+//     anything to report: CLEAN changes nothing and FLUSH acts like INVAL.
 //   * Exception (translated_va_kill): response with exception_kill and the
 //     fault code (which can be 0), no hit and no side effect.
 //   * Uncacheable: response with uncacheable, no hit and no side effect.
@@ -433,6 +436,8 @@ module tb_request_resolution_cfg #(
     chk(cache_cbo_valid == (is_refill || is_cbo), r, "cache_cbo_valid");
     if (is_refill) chk(cache_cbo_op == REFILL, r, "cache_cbo_op");
     if (is_cbo) chk(cache_cbo_op == r.cbo, r, "cache_cbo_op");
+    // write-through keeps every line clean: there is never a line to write back
+    if (!WRITE_BACK) chk(!cache_dirty, r, "cache_dirty must stay 0 with write-through");
 
     // exception: reported, nothing else happens
     chk(exception_kill == r.fault, r, $sformatf("exception_kill: expected %b", r.fault));
@@ -489,7 +494,8 @@ module tb_request_resolution_cfg #(
           for (int b = 0; b < WORD_BYTES; b++)
             if (r.sel[b/LANE_BYTES])
               m.data[(r.word*WORD_BYTES+b)*8+:8] = r.data[b*8+:8];
-          m.dirty = 1'b1;
+          // write-through: the store also goes to the lower memory, the line stays clean
+          if (WRITE_BACK) m.dirty = 1'b1;
           model[k] = m;
         end
       end
@@ -875,7 +881,7 @@ module tb_request_resolution_cfg #(
     // -------------------------------------------------------------------------
     start("evictions: a full set replaces lines, dirty ones are reported with their data");
     for (int t = 1; t <= 4; t++) fill(t, 6);
-    store('h2, 6, 3, 64'h2222_0000_0000_2222);  // tag 2 becomes dirty
+    store('h2, 6, 3, 64'h2222_0000_0000_2222);  // tag 2 becomes dirty (write-back)
     load('h1, 6);
     idle(3);
     for (int t = 5; t <= 14; t++) begin
@@ -891,10 +897,10 @@ module tb_request_resolution_cfg #(
     fill('h3, 3);
     store('h2, 3, 0, 64'h2);
     store('h3, 3, 0, 64'h3);
-    cbo(CLEAN, 'h2, 3);  // dirty: written back, stays in the cache
+    cbo(CLEAN, 'h2, 3);  // write-back: dirty, written back; stays in the cache
     cbo(CLEAN, 'h2, 3);
     load('h2, 3);
-    cbo(FLUSH, 'h3, 3);  // dirty: written back and removed
+    cbo(FLUSH, 'h3, 3);  // write-back: dirty, written back; removed with both styles
     load('h3, 3);
     cbo(INVAL, 'h1, 3);  // removed
     load('h1, 3);

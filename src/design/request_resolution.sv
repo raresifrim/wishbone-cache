@@ -1,5 +1,4 @@
 `include "includes/util.svh"
-`include "includes/wb_interface.sv"
 import util_pkg::*;
 
 module request_resolution #(
@@ -502,7 +501,7 @@ module request_resolution #(
       endcase
     end else if (ds_hit) begin
       //load or store hit: mark the way as used, a store also makes it dirty
-      if (we_data_stage) set_d[req_way_binary].dirty = 1'b1;
+      if (we_data_stage && WRITE_STYLE == "write-back") set_d[req_way_binary].dirty = 1'b1;
       set_d = meta_util#(CACHE_WAYS)::plru_touch(set_d, req_way_binary);
     end
     //fields the configuration does not use stay 0

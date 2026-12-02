@@ -1,3 +1,6 @@
+`ifndef WB_INTF_SVH
+`define WB_INTF_SVH
+
 interface wishboneIf #(
     parameter type DATA_T = bit [31:0],
     parameter byte unsigned ADDR_WIDTH = $bits(DATA_T),
@@ -146,3 +149,5 @@ interface wishboneIf #(
   endtask
 
 endinterface  //interfacename
+
+`endif  // WB_INTF_SVH
